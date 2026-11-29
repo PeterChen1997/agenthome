@@ -91,7 +91,8 @@ def models_dev_rate(entry):
         row["tier"]["size"]: row for row in cost.get("tiers", [])
         if row["tier"]["type"] == "context"
     }
-    if "context_over_200k" in cost:
+    # models.dev keeps context_over_200k as a legacy alias of the tiers entry.
+    if not context and "context_over_200k" in cost:
         context.setdefault(200_000, cost["context_over_200k"])
     if len(context) > 1:
         raise ValueError("multiple models.dev context tiers")
@@ -120,7 +121,9 @@ def select_price(name, sources, litellm, models_dev):
             for key, entry in sorted(litellm.items())
             if key.rsplit("/", 1)[-1].lower() == name and (price := litellm_rate(entry))
         ]
-        if matches and all(price == matches[0][1] for _, price in matches):
+        if matches:
+            if any(price != matches[0][1] for _, price in matches):
+                raise ValueError("ambiguous LiteLLM token prices; select a litellm entry or leave unpriced")
             key, price = matches[0]
             return price, f"LiteLLM/{key}"
 
