@@ -1,6 +1,6 @@
 # AgentHome · 给接手 agent 的总索引
 
-> 最后更新 2026-11-15。新会话先读本文件，再按「从哪里开始」挑文档，不必通读全部。
+> 新会话先读本文件，再按「从哪里开始」查阅对应文档。任务状态以 Multica issue 为准。
 
 ## 一句话
 
@@ -11,14 +11,14 @@
 - **版本**见 [GitHub Releases](https://github.com/PeterChen1997/agenthome/releases)，分支为 `main`。机器上的安装版本直接在 App 中核对。升级前的索引库与旧版 `.app` 备份在 `~/AgentHome/backup/`。
 - **菜单栏与双语**（0.2.0）：菜单栏图标 + 像素风使用概要面板（`crates/app/src/menubar.rs`；用户试过原生 NSMenu 后决定保留自绘面板，不要再改成原生菜单）；界面中英双语（rust-i18n，`crates/app/locales/*.yml` 按模块拆，设置页可切换，`--lang`）；关主窗口只隐藏、⌘Q 退出。
 - **检查更新与应用内更新**（0.2.3 / 0.2.5）：启动 8 秒后与每 24 小时查 GitHub releases/latest（系统 curl，只读版本号，README 隐私一节已写明）；弹窗「立即更新」或左栏「更新到 x.y.z」后台下载并核对 sha256、签名、bundle id 与团队、公证、版本号，通过后替换 `.app` 并重开，旧版挪到 `~/AgentHome/backup/AgentHome-<旧版本>.app`（`crates/core/src/update.rs`、`crates/app/src/updater.rs`）。0.2.5 → 0.2.6 是第一次真实的应用内更新，已成功。调试用 `AGENTHOME_PRETEND_VERSION`、`AGENTHOME_UPDATE_TARGET`、`AGENTHOME_UPDATE_NO_RELAUNCH`。
-- **匿名统计与崩溃上报**（2026-11-15，CARM-47）：`crates/app/src/telemetry.rs`。Sentry（组织 `own-tay` / 项目 `agenthome`，release `agenthome@<版本>`）收 panic 与 `report_error` 点名的错误（同步引擎开库 / 开 raw / 监听失败、应用内更新失败），被处理掉的错误只发固定标题、步骤名和错误类别（`ErrorDiagnostic`），不发错误原文和路径（CARM-691）；`before_send` 把 panic 文字里的路径换成 `<path>`，去掉主目录、主机名；Umami（website `AgentHome`）收 `app_launch`、页面浏览（`/dashboard` `/archive` `/settings`）、`search_open_result`、`update_install`（result=ok/failed），网络走系统 curl。设置页「合规与定价」有开关（默认开，`app.json` 的 `telemetry`），关掉立即生效。DSN 构建时由 `SENTRY_DSN_AGENTHOME` 注入（`release-macos.sh` 从 `~/.config/sentry-dsns.env` 读），仓库里没有；调试构建默认不发，`AGENTHOME_TELEMETRY_DEV=1` 才发，`AGENTHOME_TELEMETRY_TEST=1` 启动即 panic 用来核对上报与符号化（正式包也认）。`--mock` / `--capture` / `--menubar-popup` / `--db` / `AGENTHOME_TELEMETRY_TEST` 算测试运行：Sentry environment=test、Umami 不发。`report_error` 带线程堆栈；同步的单文件入库 / 归档失败每个只报一次；检查更新只报返回内容解析失败，断网、限流不报。偏好文件读不了时统计按关。发版时上传 dSYM，sentry-cli 缺失或上传失败中止发版。落地页也接了 Umami（含下载按钮点击 `download`）。
+- **匿名统计与崩溃上报**（2026-11-15，CARM-47）：`crates/app/src/telemetry.rs`。Sentry（组织 `own-tay` / 项目 `agenthome`，release `agenthome@<版本>`）收 panic 与 `report_error` 点名的错误（同步引擎开库 / 开 raw / 监听失败、应用内更新失败），被处理掉的错误只发固定标题、步骤名和错误类别（`ErrorDiagnostic`），不发错误原文和路径（CARM-691）；`before_send` 把 panic 文字里的路径换成 `<path>`，去掉主目录、主机名；Umami（website `AgentHome`）收 `app_launch`、页面浏览（`/dashboard` `/archive` `/settings`）、`search_open_result`、`update_install`（result=ok/failed），网络走系统 curl。设置页「合规与定价」有开关（默认开，`app.json` 的 `telemetry`），关掉立即生效。DSN 构建时由 `SENTRY_DSN_AGENTHOME` 注入（`release-macos.sh` 从 `~/.config/sentry-dsns.env` 读），仓库里没有；调试构建默认不发，`AGENTHOME_TELEMETRY_DEV=1` 才发，`AGENTHOME_TELEMETRY_TEST=1` 启动即 panic 用来核对上报与符号化（正式包也认）。`--mock` / `--capture` / `--menubar-popup` / `--db` / `AGENTHOME_TELEMETRY_TEST` 算测试运行：Sentry environment=test、Umami 不发。`report_error` 带线程堆栈；同步的单文件入库 / 归档失败每个只报一次；检查更新只报返回内容解析失败，断网、限流不报。偏好文件读不了时统计按关。发版脚本校验 dSYM 的 DWARF 调试信息和 UUID，再上传 Sentry。校验或上传失败时中止发版。落地页也接了 Umami（含下载按钮点击 `download`）。
 - **落地页**（2026-11-14 上线）：https://blog.peterchen97.cn/agenthome/ ，源码 `site/`（纯静态，中英切换在 `site/assets/main.js`），部署在七牛 `peter-blog` 桶（= 博客根目录）的 `agenthome/` 前缀，CDN 域名 blog.peterchen97.cn。部署 `script/deploy-site.sh [--dry-run]`：增量上传 + cdnrefresh，key 必须以 `agenthome/` 开头、站内引用必须是相对路径，否则中止（防止覆盖博客根目录）。qshell 在 `~/Downloads/qshell`，凭证在 `~/.qshell`，不入库。发版后跑 `script/update-landing.sh <版本>`：核对 Release → 改 6 处版本号 → 部署 → 回读线上与本地逐字节一致。GitHub Pages 工作流 `pages.yml` 不用。跨项目总表 `~/code_hub/_hub/release-landing.md`。
 - **ChatGPT 重置额度**（2026-11-10）：rollout 快照里没有，设置页「额度来源」下手动「查询」（首次弹授权），用 ChatGPT 桌面版自带的官方 codex（0.166 起支持；独立安装的 0.140 不支持）只读查询，结果存 `~/AgentHome/signals/codex-reset-credits.json`，并进 Codex 额度快照；仪表盘、「到期与重置」卡逐张显示，菜单栏在 3 天内过期时抢先显示并着色（3 天琥珀、1 天红）。CLI：`agenthome quota --refresh-codex-reset-credits`。代码 `crates/core/src/signals/codex_reset_credits.rs`。
 - **来源插件化 + Antigravity CLI**（2026-11-10，0.2.2）：Gemini CLI 已对个人账号（含 Google AI Pro）停服，个人用户改用 Antigravity CLI（`agy`），它每个对话一个 SQLite（`~/.gemini/antigravity-cli/conversations/<id>.db`），内容是**没加密**的 protobuf，含每次请求的新鲜输入 / 缓存读 / 输出 / 思考 token；新来源 `antigravity-cli`（`crates/core/src/providers/antigravity_cli.rs` + 无 schema 读取 `proto.rs`），栖息地归猫住户。所有来源改走注册表 `crates/core/src/providers/registry.rs`（同步、命令行、仪表盘、归档都遍历它），加 OpenCode 这类来源见 `docs/13-来源插件开发指南.md`；不重新编译的外部插件留到下一步。真实数据核对：4 个 agy 对话的 token 与 `agy -p --output-format stream-json` 逐条一致。猫住户的额度来自 `agy -p /usage --output-format json`（`crates/core/src/signals/agy_usage.rs`，快照 `~/AgentHome/signals/agy-usage.json`，后台每 15 分钟，设置页「立即刷新」，CLI `agenthome quota --refresh-agy`）：Gemini 组与 Claude/GPT 组各 5 小时 + 每周，另有 Pro 套餐的 Gemini 4 Argon 周额度。同批修了 Codex 两处口径（fork 首条累计值、缓存写重复计数），见 `docs/12` 第 7 节。
 - **额度使用压力**（2026-11-10）：每个额度窗口按「已用比例 ÷ 窗口已过时间」判断照现在速度到重置前够不够用，分宽裕 / 正常 / 偏紧 / 紧张 / 已用尽，统一用 `crates/app/src/pressure_badge.rs` 的徽标（悬停有推算依据与五档说明）；仪表盘每窗口一个，偏紧和紧张时写「照此速度 X 后用完」，左栏住户行与菜单栏面板用主窗口，其他窗口的压力档位更高时改用压力最高的窗口。左栏的细条、剩余百分比和短档位词都对应选中的窗口，悬停可看完整窗口名（CARM-249）。菜单栏面板的非主窗口徽标带窗口名，如「7d 偏紧」。计算在 `crates/core/src/pressure.rs`，阈值见 `docs/10-设计落地清单.md` 6.45。
 - **开源**：2026-11-10 用户决定直接公开现有仓库（不改写历史；git 历史里仍有私人邮箱与设计稿旧版本里的真实项目名，用户知情）。当前文件里的真实项目名与会话标题已换成虚构名。
 - 已实现：Claude Code 与 Codex 会话全量入库（本机约 2,800 会话 / 35 万条消息）；**实时同步**（app 启动即扫描、库不存在自动建库，notify / FSEvents 监听来源目录、防抖 2 秒只扫变化的来源，每小时兜底全量，标题栏显示「正在入库 x/y」/「监听中 · N 个来源 · X 同步」；新数据入库后仪表盘与归档静默刷新，打开的会话追加新消息）；仪表盘（住户额度、累计 token、到期与重置、30/90 天趋势、今天、按模型 / 项目、归档健康）；归档（按日分组列表、按父会话 id 折叠子代理、会话级成本、轮次 + Trace 折叠行的会话详情、打开即停在最新一条、中文全文搜索）；**设置页基础版**（来源与同步状态 + 立即扫描、Claude statusline 一键安装 / 卸载、归档位置与索引体积、外观跟随系统 / 浅色 / 深色并持久化、合规说明、定价表版本）；**Claude 订阅额度**（后台每 15 分钟在伪终端跑官方 `claude` 的 `/usage` 读屏，桌面版用户也有数据；套餐名读自 `~/.claude.json` 的 organizationType；与终端 statusline 两路合并）；**raw 层原件归档**（每个会话 jsonl 入库前先逐字节归档到 `~/AgentHome/raw/<provider>/<machineId>/<相对路径>/`，zstd 压缩、变长按字节段追加、被改写另存新版本、`manifest.json` 记 sha256 与来源；本机 2,603 个原件 9.8 GB → 占用 3.6 GB，首次 55 秒，之后每次扫描 0.5 秒）；会动的像素栖息地；左侧固定导航；CLI（含 `agenthome statusline status|install|uninstall`）。
-- 质量基线：`cargo fmt --check` 干净、`cargo clippy --workspace --all-targets -- -D warnings` 零警告、`cargo test --workspace` 约 130 个全绿（另 3 个 `#[ignore]` 真实数据基准）。索引库 `SCHEMA_VERSION` = 4，**不要升**；老数据修正用 `store.rs` 里带 `meta` 标记的一次性迁移。离屏截图：`--features capture`（锁屏可用，见 `docs/09` §5）。
+- 提交检查见「常用命令」。索引库 `SCHEMA_VERSION` = 4，**不要升**。老数据修正走 `store.rs` 里的 `meta` 一次性迁移。离屏截图用 `--features capture`，见 `docs/09` §5。
 - **设计稿落地约 55%**：`docs/10-设计落地清单.md` 第二轮（2026-11-08）共 273 项，完成 156、部分 43、未开始 72、有意偏离 6。
 - 第一轮审计发现的两个口径缺陷（Codex 会话级 `input_includes_cache`、孤儿子代理被静默丢弃）**已于 2026-11-08 修复**。
 - **Claude 额度只走官方 `/usage`**（2026-11-09 用户决定，每 15 分钟必跑）。设置页不再提供 statusline 安装，检测到旧包装脚本时给卸载按钮；用户机器上仍装着，旧快照只在 /usage 无数据时兜底。
@@ -113,11 +113,11 @@ cargo build -p agenthome-app && ./script/bundle-dev.sh && open target/AgentHome.
 ```
 
 ```bash
-cargo fmt --all --check && cargo clippy --workspace --all-targets && cargo test --workspace
+cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
 ```
 
 ```bash
-./script/release-macos.sh 0.1.3
+./script/release-macos.sh <版本>
 ```
 
 ## 已拍板的决策（不要重新讨论）
