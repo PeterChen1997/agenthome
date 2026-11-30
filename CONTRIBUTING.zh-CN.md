@@ -76,7 +76,7 @@ cargo test --workspace
 - 按 PR 模板填写：改了什么、为什么、怎么验证的（跑了哪些命令，UI 改动附截图）。
 - 保持 PR 聚焦，无关的重构和格式调整另开 PR。
 - 不要改 `Cargo.toml` 里的版本号，发版时由维护者统一升。
-- 改动索引表结构时，升 `crates/core/src/store.rs` 的 `SCHEMA_VERSION` 并在 PR 里写明。升版本后下次启动会从原件重建索引，原件已被 agent 自己清理掉的会话会从索引里消失，所以这是用户可见的变化。
+- 改动索引表结构时，升 `crates/core/src/store.rs` 的 `SCHEMA_VERSION` 并在 PR 里写明。升版本后下次启动会先把旧库备份到 `~/AgentHome/backup/agenthome-v<旧版本>-<时间>.db`，再从原件重建索引，原件已被 agent 自己清理掉的会话会从索引里消失（只留在备份里），所以这是用户可见的变化。
 
 ## 新增 Provider（会话来源）
 

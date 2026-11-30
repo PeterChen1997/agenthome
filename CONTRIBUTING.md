@@ -76,7 +76,7 @@ Test fixtures must be synthetic. **Never commit real session transcripts**, real
 - Fill in the PR template: what changed, why, how you verified it (commands run, screenshots for UI).
 - Keep PRs focused. Unrelated refactors and formatting changes belong in separate PRs.
 - Do not bump the version in `Cargo.toml`; maintainers do that at release time.
-- If a change alters the index schema, bump `SCHEMA_VERSION` in `crates/core/src/store.rs` and say so in the PR. A schema bump rebuilds the index from the source files on the next launch, so sessions whose original files the agent has already deleted disappear from the index. Treat schema bumps as user-visible changes.
+- If a change alters the index schema, bump `SCHEMA_VERSION` in `crates/core/src/store.rs` and say so in the PR. On the next launch a schema bump first backs the old index up to `~/AgentHome/backup/agenthome-v<old version>-<timestamp>.db`, then rebuilds the index from the source files, so sessions whose original files the agent has already deleted disappear from the index (they survive only in the backup). Treat schema bumps as user-visible changes.
 
 ## Adding a Provider (a new session source)
 

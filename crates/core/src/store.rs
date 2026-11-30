@@ -1,4 +1,5 @@
-//! SQLite 索引层。可随时 `rm` 后从原件重建，所以 schema 变更直接升 `SCHEMA_VERSION` 重建表。
+//! SQLite 索引层。原件已被 agent 自己清理的会话只剩库里这一份，所以库不能随手删：
+//! 旧版本的库先整库备份到 `<数据目录>/backup/` 再重建表，比本程序新的库拒绝打开（见 `rebuild_if_outdated`）。
 //!
 //! 全文索引 `message_fts` 用 FTS5 `trigram` 分词（bundled SQLite ≥ 3.34 支持），
 //! 中文子串可直接匹配；若运行时不支持则退回 `unicode61`（中文按整段切，只能整词命中）。
@@ -104,12 +105,13 @@ impl Store {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("创建目录 {}", parent.display()))?;
         }
-        let conn =
+        let mut conn =
             Connection::open(path).with_context(|| format!("打开数据库 {}", path.display()))?;
         // busy_timeout：app 的同步线程与 CLI `scan` 可能同时写，写锁冲突时等待而不是立刻失败。
         conn.execute_batch(
             "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;",
         )?;
+        rebuild_if_outdated(&mut conn, path)?;
         Self::init(conn)
     }
 
@@ -118,15 +120,6 @@ impl Store {
     }
 
     fn init(conn: Connection) -> Result<Store> {
-        let version: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if version != 0 && version != SCHEMA_VERSION {
-            // 索引层可重建：版本不符直接推倒重来。
-            conn.execute_batch(
-                "DROP TABLE IF EXISTS sessions; DROP TABLE IF EXISTS messages;
-                 DROP TABLE IF EXISTS sources; DROP TABLE IF EXISTS message_fts;
-                 DROP TABLE IF EXISTS message_fts_map; DROP TABLE IF EXISTS meta;",
-            )?;
-        }
         conn.execute_batch(SCHEMA)?;
         let fts = "CREATE VIRTUAL TABLE IF NOT EXISTS message_fts USING fts5(\
                    message_id UNINDEXED, session_id UNINDEXED, content, tokenize = 'trigram')";
@@ -1178,6 +1171,49 @@ fn upsert_source_tx(
         r.fingerprint,
         r.inode.map(|i| i as i64),
     ])?;
+    Ok(())
+}
+
+/// 库版本和本程序不一致时的处理，在建表之前跑：
+/// - 库比程序新（用旧版 App 打开了新版的库）：报错，不动库。
+/// - 库比程序旧：先 `VACUUM INTO` 整库备份到 `<数据目录>/backup/agenthome-v<旧版本>-<时间>.db`，
+///   备份成功后才删表（版本号归 0，由 `init` 按新库建表）。备份失败就报错，库保持原样。
+///
+/// 为什么不能直接删：原件已被 agent 清理的会话只存在于索引库里，删表后无法从原件重建。
+fn rebuild_if_outdated(conn: &mut Connection, db_path: &Path) -> Result<()> {
+    let version: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version == 0 || version == SCHEMA_VERSION {
+        return Ok(());
+    }
+    if version > SCHEMA_VERSION {
+        bail!(
+            "索引库版本 {version} 比本程序（{SCHEMA_VERSION}）新，请升级 AgentHome；不会删表重建"
+        );
+    }
+    let backup_dir = crate::paths::backup_dir_for_db(db_path);
+    std::fs::create_dir_all(&backup_dir)
+        .with_context(|| format!("创建索引库备份目录 {}", backup_dir.display()))?;
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f");
+    let backup = backup_dir.join(format!("agenthome-v{version}-{stamp}.db"));
+    let dest = backup.to_str().context("索引库备份路径不是 UTF-8")?;
+    conn.execute("VACUUM INTO ?1", [dest])
+        .with_context(|| format!("重建前备份索引库到 {}", backup.display()))?;
+    eprintln!(
+        "索引库版本 {version} → {SCHEMA_VERSION}：旧库已备份到 {}，开始重建",
+        backup.display()
+    );
+    // 拿到写锁后再看一次版本：App 的同步线程和 CLI 可能同时打开，别人已经重建过就不再删。
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let current: i32 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if current == version {
+        tx.execute_batch(
+            "DROP TABLE IF EXISTS sessions; DROP TABLE IF EXISTS messages;
+             DROP TABLE IF EXISTS sources; DROP TABLE IF EXISTS message_fts;
+             DROP TABLE IF EXISTS message_fts_map; DROP TABLE IF EXISTS meta;",
+        )?;
+        tx.pragma_update(None, "user_version", 0)?;
+    }
+    tx.commit()?;
     Ok(())
 }
 

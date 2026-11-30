@@ -47,6 +47,18 @@ pub fn raw_dir_for_db(db: &std::path::Path) -> PathBuf {
     parent.join("raw")
 }
 
+/// 与索引库配套的备份目录，规则同 `raw_dir_for_db`：`<X>/index/agenthome.db` 对应 `<X>/backup`
+/// （默认即 `~/AgentHome/backup`，和应用内更新留下的旧版 `.app` 同一处）。
+pub fn backup_dir_for_db(db: &std::path::Path) -> PathBuf {
+    let parent = db.parent().unwrap_or(std::path::Path::new("."));
+    if parent.file_name().is_some_and(|n| n == "index")
+        && let Some(data_dir) = parent.parent()
+    {
+        return data_dir.join("backup");
+    }
+    parent.join("backup")
+}
+
 /// `~/.claude/projects`
 pub fn claude_projects_dir() -> PathBuf {
     dirs::home_dir()
