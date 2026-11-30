@@ -11,6 +11,7 @@
 //! 半提交，下次从已确认的位置续上。
 //!
 //! 失败上报 Sentry 带阶段和类别，采集错误和拒收的 SSH 响应再附安全诊断，每种每次运行只报一次。
+//! 远端不可达连续三次才报，给短时断网两次自动重试的机会。
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -23,8 +24,8 @@ use agenthome_core::diagnostics::{ErrorDiagnostic, local_error_message};
 use agenthome_core::model::ProviderId;
 use agenthome_core::providers::opencode::OpenCodeProvider;
 use agenthome_core::providers::registry;
-use agenthome_core::remote_pull::{self, PullFailure, PullOutcome, PullSchedule};
-use agenthome_core::remote_ssh::{self, ResponseDiagnostic};
+use agenthome_core::remote_pull::{self, PullError, PullFailure, PullOutcome, PullSchedule};
+use agenthome_core::remote_ssh::{self, RemoteErrorKind, ResponseDiagnostic};
 use agenthome_core::usage_import::ImportStore;
 use agenthome_core::usage_store::FailureKind;
 use agenthome_core::{SourceProvider, paths};
@@ -34,6 +35,8 @@ use crate::sync::{RemotePull, SyncState, update};
 use crate::telemetry;
 
 const MIB: u64 = 1024 * 1024;
+/// 第一次失败后等 30 秒和 60 秒重试，给暂时断开的 SSH 连接恢复的机会。
+const UNREACHABLE_REPORT_THRESHOLD: u8 = 3;
 
 /// Mac 上的采集上限。Runner 的默认值（2 MiB/s）是为了不挤同机的数据库；Mac 是自己的机器，
 /// 读快一些让首扫几分钟内追上，但一轮最多读一个分片，好让远端拉取不被首扫挡太久。
@@ -174,16 +177,52 @@ fn apply_round(shared: &Mutex<SyncState>, report: &RoundReport) {
 }
 
 #[derive(Default)]
+struct Remote {
+    schedule: PullSchedule,
+    consecutive_unreachable: u8,
+}
+
+impl Remote {
+    fn report_pull_result(
+        &mut self,
+        reported: &mut Reported,
+        name: &str,
+        result: &Result<PullOutcome, PullError>,
+    ) {
+        let Err(error) = result else {
+            self.consecutive_unreachable = 0;
+            return;
+        };
+        if error.failure == PullFailure::Sync(RemoteErrorKind::Unreachable) {
+            self.consecutive_unreachable = self.consecutive_unreachable.saturating_add(1);
+            if self.consecutive_unreachable != UNREACHABLE_REPORT_THRESHOLD {
+                return;
+            }
+        } else {
+            self.consecutive_unreachable = 0;
+        }
+        report_once(
+            reported,
+            name,
+            error.failure.stage(),
+            error.failure.kind(),
+            None,
+            error.response,
+        );
+    }
+}
+
+#[derive(Default)]
 struct Remotes {
-    schedules: HashMap<String, PullSchedule>,
+    targets: HashMap<String, Remote>,
     store: Option<ImportStore>,
 }
 
 impl Remotes {
     fn next_due_ms(&self) -> i64 {
-        self.schedules
+        self.targets
             .values()
-            .map(PullSchedule::next_due_ms)
+            .map(|remote| remote.schedule.next_due_ms())
             .min()
             .unwrap_or(i64::MAX)
     }
@@ -196,7 +235,7 @@ impl Remotes {
         reported: &mut Reported,
     ) {
         let names = remote_pull::list_remotes(data_dir);
-        self.schedules.retain(|name, _| names.contains(name));
+        self.targets.retain(|name, _| names.contains(name));
         sync_names(data_dir, &names, shared);
         if names.is_empty() {
             return;
@@ -223,7 +262,8 @@ impl Remotes {
             return;
         };
         for name in &names {
-            let schedule = self.schedules.entry(name.clone()).or_default();
+            let remote = self.targets.entry(name.clone()).or_default();
+            let schedule = &mut remote.schedule;
             if !schedule.due(now_ms()) {
                 continue;
             }
@@ -238,18 +278,9 @@ impl Remotes {
                         let _ = remote_pull::save_last_ok(&dir, done);
                     }
                 }
-                Err(error) => {
-                    schedule.on_failure(done);
-                    report_once(
-                        reported,
-                        name,
-                        error.failure.stage(),
-                        error.failure.kind(),
-                        None,
-                        error.response,
-                    );
-                }
+                Err(_) => schedule.on_failure(done),
             }
+            remote.report_pull_result(reported, name, &result);
             apply_pull(shared, name, done, &result);
         }
     }
@@ -287,7 +318,7 @@ fn apply_pull(
     shared: &Mutex<SyncState>,
     name: &str,
     done: i64,
-    result: &Result<PullOutcome, remote_pull::PullError>,
+    result: &Result<PullOutcome, PullError>,
 ) {
     update(shared, |s| {
         if result.as_ref().is_ok_and(|o| o.inserted + o.replaced > 0) {
@@ -315,4 +346,93 @@ fn apply_pull(
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn failure(kind: RemoteErrorKind) -> Result<PullOutcome, PullError> {
+        Err(PullError {
+            failure: PullFailure::Sync(kind),
+            detail: "local-only SSH detail".into(),
+            pages: 0,
+            response: None,
+        })
+    }
+
+    #[test]
+    fn unreachable_then_success_does_not_report_and_resets_the_streak() {
+        let mut remote = Remote::default();
+        let mut reported = Reported::new();
+        let unreachable = failure(RemoteErrorKind::Unreachable);
+        let events = sentry::test::with_captured_events(|| {
+            remote.report_pull_result(&mut reported, "runner", &unreachable);
+            remote.report_pull_result(&mut reported, "runner", &Ok(PullOutcome::default()));
+            for _ in 0..2 {
+                remote.report_pull_result(&mut reported, "runner", &unreachable);
+            }
+        });
+        assert!(
+            events.is_empty(),
+            "a successful retry must reset the streak"
+        );
+    }
+
+    #[test]
+    fn sustained_unreachable_reports_only_once_at_the_third_failure_per_remote() {
+        let mut remote = Remote::default();
+        let mut other_remote = Remote::default();
+        let mut reported = Reported::new();
+        let unreachable = failure(RemoteErrorKind::Unreachable);
+
+        let early_events = sentry::test::with_captured_events(|| {
+            remote.report_pull_result(&mut reported, "runner", &unreachable);
+            other_remote.report_pull_result(&mut reported, "other", &unreachable);
+            remote.report_pull_result(&mut reported, "runner", &unreachable);
+        });
+        assert!(early_events.is_empty(), "the threshold is per remote");
+
+        let threshold_events = sentry::test::with_captured_events(|| {
+            remote.report_pull_result(&mut reported, "runner", &unreachable);
+        });
+        assert_eq!(threshold_events.len(), 1);
+        let event = &threshold_events[0];
+        assert_eq!(event.tags["remote.kind"], "unreachable");
+        let json = serde_json::to_string(event).unwrap();
+        assert!(!json.contains("local-only SSH detail"));
+        assert!(!json.contains("runner"));
+
+        let later_events = sentry::test::with_captured_events(|| {
+            remote.report_pull_result(&mut reported, "runner", &unreachable);
+            remote.report_pull_result(&mut reported, "runner", &Ok(PullOutcome::default()));
+            for _ in 0..3 {
+                remote.report_pull_result(&mut reported, "runner", &unreachable);
+            }
+        });
+        assert!(
+            later_events.is_empty(),
+            "deduplicate until the app restarts"
+        );
+    }
+
+    #[test]
+    fn unauthorized_reports_immediately_and_breaks_the_unreachable_streak() {
+        let mut remote = Remote::default();
+        let mut reported = Reported::new();
+        let unreachable = failure(RemoteErrorKind::Unreachable);
+        let events = sentry::test::with_captured_events(|| {
+            remote.report_pull_result(&mut reported, "runner", &unreachable);
+            remote.report_pull_result(
+                &mut reported,
+                "runner",
+                &failure(RemoteErrorKind::Unauthorized),
+            );
+            for _ in 0..2 {
+                remote.report_pull_result(&mut reported, "runner", &unreachable);
+            }
+        });
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].tags["remote.kind"], "unauthorized");
+    }
 }
