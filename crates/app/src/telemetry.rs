@@ -104,6 +104,13 @@ pub fn report_file_failures(context: &'static str, count: usize, first: &ErrorDi
         |scope| {
             scope.set_extra("failed_files", json!(count));
             set_error_diagnostic(scope, first);
+            if let Some(kind) = first.io_kind {
+                scope.set_tag("io.kind", format!("{kind:?}"));
+            }
+            if let Some(source) = &first.source_file {
+                scope.set_tag("source.provider", source.provider.as_str());
+                scope.set_tag("source.extension", source.extension);
+            }
         },
         || sentry::capture_message(context, sentry::Level::Error),
     );

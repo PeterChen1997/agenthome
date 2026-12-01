@@ -18,7 +18,7 @@
 //! key 取原件相对来源根目录的路径去掉 `.jsonl` / `.jsonl.zst`：Claude 是 `<项目目录>/<会话 id>`
 //! （子代理 `<项目目录>/<会话 id>/subagents/agent-*`），Codex 是 `YYYY/MM/DD/rollout-*`。
 
-use crate::diagnostics::ErrorDiagnostic;
+use crate::diagnostics::{ErrorDiagnostic, ResultStep};
 use crate::model::ProviderId;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -256,8 +256,10 @@ impl RawArchive {
         source_root: &Path,
         path: &Path,
     ) -> Result<RawOutcome> {
-        let _guard = LockGuard::acquire(&self.lock)?;
-        let meta = fs::metadata(path).with_context(|| format!("读取元数据 {}", path.display()))?;
+        let _guard = LockGuard::acquire(&self.lock).step("raw.lock_archive")?;
+        let meta = fs::metadata(path)
+            .with_context(|| format!("读取元数据 {}", path.display()))
+            .step("raw.source_metadata")?;
         let stamp = SourceStamp {
             path: path.to_path_buf(),
             inode: inode(&meta),
@@ -265,14 +267,14 @@ impl RawArchive {
             mtime_ms: crate::providers::mtime_ms(&meta),
             compressed: is_zst(path),
         };
-        let key = session_key(source_root, path)?;
+        let key = session_key(source_root, path).step("raw.session_key")?;
         let dir = self
             .root
             .join(provider.as_str())
             .join(&self.machine_id)
             .join(&key);
         let manifest_path = dir.join(MANIFEST);
-        let mut manifest = match read_manifest(&manifest_path)? {
+        let mut manifest = match read_manifest(&manifest_path).step("raw.read_manifest")? {
             Some(manifest) => manifest,
             None => Manifest {
                 schema: MANIFEST_SCHEMA,
@@ -289,7 +291,9 @@ impl RawArchive {
         {
             return Ok(RawOutcome::Unchanged);
         }
-        fs::create_dir_all(&dir).with_context(|| format!("创建 {}", dir.display()))?;
+        fs::create_dir_all(&dir)
+            .with_context(|| format!("创建 {}", dir.display()))
+            .step("raw.create_archive_dir")?;
         let now = now_ms();
 
         let extend = match manifest.versions.last_mut() {
@@ -386,9 +390,11 @@ fn try_extend(
             // 上次追加写了数据但没来得及写清单：截回清单记录的长度再接。
             OpenOptions::new()
                 .write(true)
-                .open(&stored)?
+                .open(&stored)
+                .step("raw.open_version_for_recovery")?
                 .set_len(latest.stored_size)
-                .with_context(|| format!("截断 {}", stored.display()))?;
+                .with_context(|| format!("截断 {}", stored.display()))
+                .step("raw.truncate_version")?;
         }
         Ok(_) => {}
     }
@@ -410,8 +416,11 @@ fn try_extend(
     let mut buf = vec![0u8; CHUNK];
     let (mut reader, mut hasher): (Box<dyn Read>, Sha256) = match cached {
         Some(state) => {
-            let mut file = File::open(path).with_context(|| format!("打开 {}", path.display()))?;
-            file.seek(SeekFrom::Start(state.content_size))?;
+            let mut file = File::open(path)
+                .with_context(|| format!("打开 {}", path.display()))
+                .step("raw.open_source")?;
+            file.seek(SeekFrom::Start(state.content_size))
+                .step("raw.seek_source")?;
             (Box::new(file), state.hasher)
         }
         None => {
@@ -443,21 +452,26 @@ fn try_extend(
     let file = OpenOptions::new()
         .append(true)
         .open(&stored)
-        .with_context(|| format!("打开 {}", stored.display()))?;
-    let mut encoder = zstd::Encoder::new(file, ZSTD_LEVEL)?;
+        .with_context(|| format!("打开 {}", stored.display()))
+        .step("raw.open_version_for_append")?;
+    let mut encoder = zstd::Encoder::new(file, ZSTD_LEVEL).step("raw.init_version_encoder")?;
     let mut added = 0u64;
     let mut n = first;
     while n > 0 {
         hasher.update(&buf[..n]);
-        encoder.write_all(&buf[..n])?;
+        encoder.write_all(&buf[..n]).step("raw.write_version")?;
         added += n as u64;
         n = read_some(&mut reader, &mut buf)?;
     }
-    encoder.finish()?.sync_all()?;
+    encoder
+        .finish()
+        .step("raw.finish_version")?
+        .sync_all()
+        .step("raw.sync_version")?;
 
     latest.content_size += added;
     latest.content_sha256 = format!("{:x}", hasher.clone().finalize());
-    latest.stored_size = fs::metadata(&stored)?.len();
+    latest.stored_size = fs::metadata(&stored).step("raw.version_metadata")?.len();
     latest.segments += 1;
     latest.last_copied_ms = now;
     upsert_stamp(&mut latest.sources, stamp.clone());
@@ -525,8 +539,10 @@ fn write_version(
     let target = dir.join(&file);
     let tmp = dir.join(format!("{file}.tmp"));
     let mut reader = open_content(path)?;
-    let out = File::create(&tmp).with_context(|| format!("创建 {}", tmp.display()))?;
-    let mut encoder = zstd::Encoder::new(out, ZSTD_LEVEL)?;
+    let out = File::create(&tmp)
+        .with_context(|| format!("创建 {}", tmp.display()))
+        .step("raw.create_version")?;
+    let mut encoder = zstd::Encoder::new(out, ZSTD_LEVEL).step("raw.init_version_encoder")?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; CHUNK];
     let mut size = 0u64;
@@ -536,13 +552,19 @@ fn write_version(
             break;
         }
         hasher.update(&buf[..n]);
-        encoder.write_all(&buf[..n])?;
+        encoder.write_all(&buf[..n]).step("raw.write_version")?;
         size += n as u64;
     }
-    encoder.finish()?.sync_all()?;
-    fs::rename(&tmp, &target).with_context(|| format!("改名到 {}", target.display()))?;
+    encoder
+        .finish()
+        .step("raw.finish_version")?
+        .sync_all()
+        .step("raw.sync_version")?;
+    fs::rename(&tmp, &target)
+        .with_context(|| format!("改名到 {}", target.display()))
+        .step("raw.rename_version")?;
     Ok(RawVersion {
-        stored_size: fs::metadata(&target)?.len(),
+        stored_size: fs::metadata(&target).step("raw.version_metadata")?.len(),
         file,
         content_size: size,
         content_sha256: format!("{:x}", hasher.finalize()),
@@ -579,9 +601,13 @@ fn read_manifest(path: &Path) -> Result<Option<Manifest>> {
 
 fn write_manifest(path: &Path, manifest: &Manifest) -> Result<()> {
     let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, serde_json::to_string_pretty(manifest)?)
-        .with_context(|| format!("写入 {}", tmp.display()))?;
-    fs::rename(&tmp, path).with_context(|| format!("改名到 {}", path.display()))?;
+    let text = serde_json::to_string_pretty(manifest).step("raw.encode_manifest")?;
+    fs::write(&tmp, text)
+        .with_context(|| format!("写入 {}", tmp.display()))
+        .step("raw.write_manifest")?;
+    fs::rename(&tmp, path)
+        .with_context(|| format!("改名到 {}", path.display()))
+        .step("raw.rename_manifest")?;
     Ok(())
 }
 
@@ -609,21 +635,25 @@ fn session_key(source_root: &Path, path: &Path) -> Result<PathBuf> {
 }
 
 fn open_content(path: &Path) -> Result<Box<dyn Read>> {
-    let file = File::open(path).with_context(|| format!("打开 {}", path.display()))?;
+    let file = File::open(path)
+        .with_context(|| format!("打开 {}", path.display()))
+        .step("raw.open_source")?;
     if is_zst(path) {
-        Ok(Box::new(zstd::Decoder::new(file).with_context(|| {
-            format!("zstd 解压 {}", path.display())
-        })?))
+        Ok(Box::new(
+            zstd::Decoder::new(file)
+                .with_context(|| format!("zstd 解压 {}", path.display()))
+                .step("raw.init_source_decoder")?,
+        ))
     } else {
         Ok(Box::new(file))
     }
 }
 
-fn read_some(reader: &mut dyn Read, buf: &mut [u8]) -> io::Result<usize> {
+fn read_some(reader: &mut dyn Read, buf: &mut [u8]) -> Result<usize> {
     loop {
         match reader.read(buf) {
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            other => return other,
+            other => return other.step("raw.read_source"),
         }
     }
 }

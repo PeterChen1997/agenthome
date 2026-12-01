@@ -1,6 +1,7 @@
 //! Privacy-safe diagnostics for handled errors. Only code-defined steps and error categories leave the app.
 
-use std::fmt;
+use crate::model::ProviderId;
+use std::{fmt, io, path::Path};
 
 #[derive(Debug)]
 struct StepError {
@@ -51,11 +52,21 @@ pub fn local_error_message(error: &anyhow::Error) -> String {
 pub struct ErrorDiagnostic {
     pub operation: &'static str,
     pub chain: Vec<String>,
+    pub io_kind: Option<io::ErrorKind>,
+    pub source_file: Option<SourceFileDiagnostic>,
+}
+
+/// Allowlisted labels for a source file, without any part of its path.
+#[derive(Clone, Debug)]
+pub struct SourceFileDiagnostic {
+    pub provider: String,
+    pub extension: &'static str,
 }
 
 impl ErrorDiagnostic {
     pub fn from_error(error: &anyhow::Error) -> Self {
         let mut operation = "unknown";
+        let mut io_kind = None;
         let chain = error
             .chain()
             .filter_map(|cause| {
@@ -71,7 +82,8 @@ impl ErrorDiagnostic {
                         Some(code) => format!("sqlite.{:?} ({})", code.code, code.extended_code),
                         None => "sqlite.invalid_query_or_row".into(),
                     })
-                } else if let Some(io) = cause.downcast_ref::<std::io::Error>() {
+                } else if let Some(io) = cause.downcast_ref::<io::Error>() {
+                    io_kind = Some(io.kind());
                     Some(format!("io.{:?}", io.kind()))
                 } else if let Some(json) = cause.downcast_ref::<serde_json::Error>() {
                     Some(format!("json.{:?}", json.classify()))
@@ -84,6 +96,29 @@ impl ErrorDiagnostic {
                 }
             })
             .collect();
-        Self { operation, chain }
+        Self {
+            operation,
+            chain,
+            io_kind,
+            source_file: None,
+        }
+    }
+
+    pub fn with_source_file(mut self, provider: &ProviderId, path: &Path) -> Self {
+        let provider = match provider {
+            ProviderId::Other(_) => "other",
+            provider => provider.as_str(),
+        };
+        let extension = match path.extension().and_then(|ext| ext.to_str()) {
+            Some("json") => "json",
+            Some("jsonl") => "jsonl",
+            Some("zst") => "zst",
+            _ => "other",
+        };
+        self.source_file = Some(SourceFileDiagnostic {
+            provider: provider.to_owned(),
+            extension,
+        });
+        self
     }
 }

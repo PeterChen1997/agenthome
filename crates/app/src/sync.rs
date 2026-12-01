@@ -12,6 +12,7 @@
 //! 线程把状态写进共享快照，前台每 [`UI_POLL`] 看一眼版本号，有变化才写回 `SyncState` 并重绘。
 
 use std::collections::{BTreeSet, HashSet};
+use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -40,6 +41,8 @@ const FALLBACK_SCAN: Duration = Duration::from_secs(3_600);
 const QUOTA_PROBE_INTERVAL: Duration = Duration::from_secs(15 * 60);
 /// 前台检查后台快照的间隔。
 const UI_POLL: Duration = Duration::from_millis(500);
+
+type ReportedFileFailures = HashSet<(&'static str, PathBuf, String)>;
 
 /// 发给入库线程的指令。
 #[derive(Clone, Debug)]
@@ -553,7 +556,7 @@ fn scan(
     sources: &[&dyn SourceProvider],
     cache: &mut IngestCache,
     shared: &Mutex<SyncState>,
-    reported: &mut HashSet<(PathBuf, String)>,
+    reported: &mut ReportedFileFailures,
 ) {
     let full: Vec<&dyn SourceProvider> = sources
         .iter()
@@ -663,27 +666,28 @@ fn report_new_failures(
     context: &'static str,
     failed: &[(PathBuf, String)],
     diagnostics: &[ErrorDiagnostic],
-    reported: &mut HashSet<(PathBuf, String)>,
+    reported: &mut ReportedFileFailures,
 ) {
-    let fresh = new_failures(failed, reported);
-    let first = fresh
-        .first()
-        .and_then(|first| failed.iter().position(|item| item == *first))
-        .and_then(|index| diagnostics.get(index));
-    if let Some(first) = first {
-        telemetry::report_file_failures(context, fresh.len(), first);
-    }
-}
-
-/// `failed` 里还没报过的项，并记为已报。
-fn new_failures<'a>(
-    failed: &'a [(PathBuf, String)],
-    reported: &mut HashSet<(PathBuf, String)>,
-) -> Vec<&'a (PathBuf, String)> {
-    failed
+    let mut fresh = failed
         .iter()
-        .filter(|item| reported.insert((*item).clone()))
-        .collect()
+        .zip(diagnostics)
+        .filter_map(|((path, message), diagnostic)| {
+            // 已发现的原件可能在扫描期间被轮转或清理。归档目标的 NotFound 仍是故障。
+            if diagnostic.io_kind == Some(ErrorKind::NotFound)
+                && matches!(
+                    diagnostic.operation,
+                    "raw.source_metadata" | "raw.open_source" | "ingest.source_metadata"
+                )
+            {
+                return None;
+            }
+            reported
+                .insert((context, path.clone(), message.clone()))
+                .then_some(diagnostic)
+        });
+    if let Some(first) = fresh.next() {
+        telemetry::report_file_failures(context, 1 + fresh.count(), first);
+    }
 }
 
 /// `full`：这次遍历了来源目录（文件数才是全量的）；只处理变化路径时保留上次全量扫描的文件数。
@@ -778,6 +782,112 @@ fn run_agy_probe(shared: Arc<Mutex<SyncState>>, receiver: mpsc::Receiver<bool>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use agenthome_core::providers::{Discovery, Parsed, claude_code::ClaudeCodeProvider};
+    use std::{fs, path::Path};
+
+    fn capture_scan(
+        source: &dyn SourceProvider,
+        raw: &RawArchive,
+    ) -> Vec<sentry::protocol::Event<'static>> {
+        let mut store = Store::in_memory().unwrap();
+        let batch = Batch {
+            full: HashSet::from([source.id()]),
+            ..Batch::default()
+        };
+        sentry::test::with_captured_events(|| {
+            scan(
+                &mut store,
+                Some(raw),
+                &batch,
+                &[source],
+                &mut IngestCache::new(),
+                &Mutex::new(SyncState::default()),
+                &mut HashSet::new(),
+            );
+        })
+    }
+
+    #[test]
+    fn raw_archive_source_removed_after_discovery_does_not_report() {
+        struct RotatingSource(ClaudeCodeProvider);
+
+        impl SourceProvider for RotatingSource {
+            fn id(&self) -> ProviderId {
+                SourceProvider::id(&self.0)
+            }
+
+            fn detect(&self) -> bool {
+                self.0.detect()
+            }
+
+            fn root(&self) -> &Path {
+                SourceProvider::root(&self.0)
+            }
+
+            fn discover(&self) -> Discovery {
+                let discovery = self.0.discover();
+                assert_eq!(discovery.files.len(), 1);
+                fs::remove_file(&discovery.files[0]).unwrap();
+                discovery
+            }
+
+            fn parse_file(&self, path: &Path) -> anyhow::Result<Parsed> {
+                self.0.parse_file(path)
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("source");
+        fs::create_dir_all(root.join("synthetic-private-project")).unwrap();
+        fs::write(root.join("synthetic-private-project/session.jsonl"), "").unwrap();
+        let source = RotatingSource(ClaudeCodeProvider::new(root));
+        let raw = RawArchive::open(tmp.path().join("raw")).unwrap();
+
+        let events = capture_scan(&source, &raw);
+        assert!(
+            events.is_empty(),
+            "removed source reported: {:?}",
+            events
+                .iter()
+                .map(|e| (&e.message, &e.tags, &e.extra))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn raw_archive_missing_destination_is_reported_with_safe_classification() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("source");
+        let path = root.join("synthetic-private-project/session.jsonl");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "synthetic-private-body").unwrap();
+        let source = ClaudeCodeProvider::new(root.clone());
+        let raw = RawArchive::open(tmp.path().join("raw")).unwrap();
+        let target = raw.session_dir(&source.id(), &root, &path).unwrap();
+        fs::create_dir_all(&target).unwrap();
+        std::os::unix::fs::symlink(
+            tmp.path().join("missing-parent/version.tmp"),
+            target.join("0001.jsonl.zst.tmp"),
+        )
+        .unwrap();
+
+        let events = capture_scan(&source, &raw);
+        let event = events
+            .iter()
+            .find(|e| e.message.as_deref() == Some("sync: raw archive failed"))
+            .expect("missing archive destination should be reported");
+        assert_eq!(event.tags["code.operation"], "raw.create_version");
+        assert_eq!(event.tags["io.kind"], "NotFound");
+        assert_eq!(event.tags["source.provider"], "claude-code");
+        assert_eq!(event.tags["source.extension"], "jsonl");
+        assert_eq!(event.extra["failed_files"], 1);
+        let payload = serde_json::to_string(event).unwrap();
+        for private in ["synthetic-private", "session.jsonl", "missing-parent"] {
+            assert!(!payload.contains(private), "{payload}");
+        }
+        assert_eq!(fs::read_to_string(path).unwrap(), "synthetic-private-body");
+    }
 
     /// 首页（左栏状态行）要能读出每台远端的上次成功时间和积压；失败的远端优先于有积压的显示。
     #[test]
@@ -857,15 +967,29 @@ mod tests {
         let mut reported = HashSet::new();
         let bad = (PathBuf::from("a.jsonl"), "bad line".to_string());
         let other = (PathBuf::from("b.jsonl"), "bad line".to_string());
-        assert_eq!(
-            new_failures(std::slice::from_ref(&bad), &mut reported).len(),
-            1
-        );
-        assert!(new_failures(std::slice::from_ref(&bad), &mut reported).is_empty());
-        let both = [bad.clone(), other.clone()];
-        assert_eq!(new_failures(&both, &mut reported), vec![&other]);
         // 同一文件换了错误（比如改坏的位置变了）算新问题。
         let changed = [(PathBuf::from("a.jsonl"), "io error".to_string())];
-        assert_eq!(new_failures(&changed, &mut reported).len(), 1);
+        let error = anyhow::anyhow!("synthetic failure");
+        let diagnostics = [
+            ErrorDiagnostic::from_error(&error),
+            ErrorDiagnostic::from_error(&error),
+        ];
+        let events = sentry::test::with_captured_events(|| {
+            let mut report = |context, failures: &[_]| {
+                report_new_failures(
+                    context,
+                    failures,
+                    &diagnostics[..failures.len()],
+                    &mut reported,
+                );
+            };
+            report("sync: ingest failed", std::slice::from_ref(&bad));
+            report("sync: ingest failed", std::slice::from_ref(&bad));
+            report("sync: ingest failed", &[bad.clone(), other]);
+            report("sync: ingest failed", &changed);
+            report("sync: raw archive failed", &[bad]);
+        });
+        assert_eq!(events.len(), 4);
+        assert!(events.iter().all(|e| e.extra["failed_files"] == 1));
     }
 }

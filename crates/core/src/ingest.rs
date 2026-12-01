@@ -8,7 +8,7 @@
 //!   先把偏移之前的部分在内存里重放一遍重建状态，不写库。
 //! - 末尾没有换行的一段可能是写了一半的行：是完整 JSON 才消费，否则留到下次。
 
-use crate::diagnostics::ErrorDiagnostic;
+use crate::diagnostics::{ErrorDiagnostic, ResultStep, local_error_message};
 use crate::model::{ProviderId, SourceInfo};
 use crate::providers::claude_code::ClaudeCodeProvider;
 use crate::providers::{LineParser, LoadMessage, Restart, SourceProvider};
@@ -292,14 +292,17 @@ fn ingest_files(
         // 先归档：与 index 是否已最新无关（老用户的库早已入库，原件却从没拷过），解析失败的原件也要留。
         if let Some(raw) = raw.filter(|_| provider.archive_raw(&path)) {
             let root = provider.source_root(&path).unwrap_or(provider.root());
-            match raw.archive(&provider.id(), root, &path) {
+            let provider_id = provider.id();
+            match raw.archive(&provider_id, root, &path) {
                 Ok(outcome) => report.raw.record(&outcome),
                 Err(e) => {
+                    report.raw.failed_diagnostics.push(
+                        ErrorDiagnostic::from_error(&e).with_source_file(&provider_id, &path),
+                    );
                     report
                         .raw
-                        .failed_diagnostics
-                        .push(ErrorDiagnostic::from_error(&e));
-                    report.raw.failed.push((path.clone(), format!("{e:#}")));
+                        .failed
+                        .push((path.clone(), local_error_message(&e)));
                 }
             }
         }
@@ -314,7 +317,7 @@ fn ingest_files(
             report
                 .failed_diagnostics
                 .push(ErrorDiagnostic::from_error(&e));
-            report.failed.push((path.clone(), format!("{e:#}")));
+            report.failed.push((path.clone(), local_error_message(&e)));
         }
         progress(Progress {
             provider: provider.id(),
@@ -344,7 +347,7 @@ enum Resumed {
 
 impl Ctx<'_> {
     fn process_one(&mut self, path: &Path) -> anyhow::Result<()> {
-        let meta = std::fs::metadata(path)?;
+        let meta = std::fs::metadata(path).step("ingest.source_metadata")?;
         let mtime_ms = crate::providers::mtime_ms(&meta);
         if self.provider.id() == ProviderId::Codex {
             crate::signals::codex_rollout::note_rollout(self.provider.root(), path, mtime_ms);
