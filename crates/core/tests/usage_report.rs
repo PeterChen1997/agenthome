@@ -577,6 +577,29 @@ fn home_cost_summary_matches_report_for_every_machine_filter() {
         vendor: None,
         ..req("u", ProviderId::OpenCode, "", "", T0 + HOUR)
     }]);
+    let cached = UsageRecord {
+        cache_read_tokens: 4_321,
+        cache_write_5m_tokens: 5_432,
+        cache_write_1h_tokens: 6_543,
+        ..mac.record(&req(
+            "cached",
+            ProviderId::ClaudeCode,
+            "claude-opus-4-5",
+            "anthropic",
+            T0 + HOUR,
+        ))
+    };
+    mac.store
+        .commit_file(
+            &ProviderId::ClaudeCode,
+            Path::new("/src/cached.jsonl"),
+            SourceProgress {
+                size: 1,
+                mtime_ms: 1,
+            },
+            &[cached],
+        )
+        .unwrap();
     let runner_id = import.peers().unwrap()[0].0.clone();
     for filter in [
         MachineFilter::All,
@@ -593,6 +616,32 @@ fn home_cost_summary_matches_report_for_every_machine_filter() {
         let tokens: u64 = s.vendors.iter().map(|v| v.tokens).sum();
         assert_eq!(tokens, r.totals.total_tokens, "{filter:?}");
         assert_eq!(s.unpriced_tokens, r.totals.unpriced_tokens, "{filter:?}");
+        // 防止首页和 `agenthome report` 的按模型列对不上，例如把缓存读混进输入，或漏算一档缓存写入。
+        for model in &s.models {
+            let sum = |column: fn(&Tally) -> u64| {
+                r.rows
+                    .iter()
+                    .filter(|row| row.model == model.model)
+                    .map(|row| column(&row.tally))
+                    .sum::<u64>()
+            };
+            assert_eq!(
+                [
+                    model.input_tokens,
+                    model.output_tokens,
+                    model.cache_read_tokens,
+                    model.cache_write_tokens,
+                ],
+                [
+                    sum(|t| t.input_tokens),
+                    sum(|t| t.output_tokens),
+                    sum(|t| t.cache_read_tokens),
+                    sum(|t| t.cache_write_5m_tokens + t.cache_write_1h_tokens),
+                ],
+                "{filter:?} / {}",
+                model.model
+            );
+        }
         let unpriced_model = s.models.iter().any(|m| m.model == "acme-unreleased-9");
         assert_eq!(
             unpriced_model,

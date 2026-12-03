@@ -9,11 +9,13 @@ use agenthome_core::providers::registry::display_name;
 use agenthome_core::usage_report::MachineFilter;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::tab::TabBar;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, Context, Div, FontWeight, ParentElement as _, SharedString, Styled as _,
-    Task, div, px, relative, rgb,
+    App, AppContext as _, Context, Div, FontWeight, InteractiveElement as _, ParentElement as _,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Task, div, px, relative,
+    rgb,
 };
 use serde_json::json;
 
@@ -22,7 +24,7 @@ use super::fmt::{CLAUDE, CODEX, GEMINI, MUTED, amber_text};
 use super::panels::{period_label, period_subtitle};
 use super::{DashboardEvent, DashboardView, segmented};
 use crate::config::{SUBSCRIPTION_VENDORS, subscription_fee};
-use crate::format::{short_cost, short_tokens};
+use crate::format::{short_cost, short_tokens, thousands};
 use crate::telemetry;
 
 const RANKED_MODELS: usize = 8;
@@ -535,7 +537,13 @@ impl DashboardView {
     }
 }
 
-fn cost_model_row(model: &ModelCost, rank: Option<usize>, max: f64, paid: bool, cx: &App) -> Div {
+fn cost_model_row(
+    model: &ModelCost,
+    rank: Option<usize>,
+    max: f64,
+    paid: bool,
+    cx: &App,
+) -> Stateful<Div> {
     let unpriced = model.is_unpriced();
     let muted = cx.theme().muted_foreground;
     let (fraction, color, value) = if unpriced {
@@ -557,7 +565,30 @@ fn cost_model_row(model: &ModelCost, rank: Option<usize>, max: f64, paid: bool, 
         };
         ((model.cost_usd / max) as f32, color, value)
     };
+    let tokens = t!(
+        "dashboard.cost_model_io",
+        input = cost_tokens(model.input_tokens),
+        output = cost_tokens(model.output_tokens)
+    );
+    let detail = SharedString::from(format!(
+        "{}\n{}",
+        t!(
+            "dashboard.cost_model_io",
+            input = thousands(model.input_tokens),
+            output = thousands(model.output_tokens)
+        ),
+        t!(
+            "dashboard.cost_model_cache",
+            read = thousands(model.cache_read_tokens),
+            write = thousands(model.cache_write_tokens)
+        )
+    ));
+    let vendor = model.vendor.as_str();
     h_flex()
+        .id(SharedString::from(format!(
+            "cost-model-{vendor}-{}",
+            model.model
+        )))
         .w_full()
         .min_h(px(21.))
         .gap(px(8.))
@@ -572,28 +603,32 @@ fn cost_model_row(model: &ModelCost, rank: Option<usize>, max: f64, paid: bool, 
                 .flex_none(),
         )
         .child(
-            h_flex()
-                .gap(px(5.))
+            v_flex()
                 .w(relative(0.43))
                 .min_w_0()
-                .child(div().min_w_0().truncate().child(model.model.clone()))
-                .when(model.unpriced_tokens > 0, |label| {
-                    label.child(
-                        cost_note(
-                            if unpriced {
-                                t!("dashboard.cost_unpriced")
-                            } else {
-                                t!("dashboard.cost_partly_unpriced")
-                            },
-                            cx,
-                        )
-                        .px(px(4.))
-                        .rounded(px(3.))
-                        .bg(cx.theme().muted)
-                        .flex_none()
-                        .whitespace_nowrap(),
-                    )
-                }),
+                .child(
+                    h_flex()
+                        .gap(px(5.))
+                        .child(div().min_w_0().truncate().child(model.model.clone()))
+                        .when(model.unpriced_tokens > 0, |label| {
+                            label.child(
+                                cost_note(
+                                    if unpriced {
+                                        t!("dashboard.cost_unpriced")
+                                    } else {
+                                        t!("dashboard.cost_partly_unpriced")
+                                    },
+                                    cx,
+                                )
+                                .px(px(4.))
+                                .rounded(px(3.))
+                                .bg(cx.theme().muted)
+                                .flex_none()
+                                .whitespace_nowrap(),
+                            )
+                        }),
+                )
+                .child(cost_note(tokens, cx).truncate()),
         )
         .child(
             div()
@@ -612,6 +647,10 @@ fn cost_model_row(model: &ModelCost, rank: Option<usize>, max: f64, paid: bool, 
                 .text_right()
                 .child(value),
         )
+        .tooltip(move |window, cx| {
+            telemetry::event("home_cost_model_detail", json!({ "vendor": vendor }));
+            Tooltip::new(detail.clone()).build(window, cx)
+        })
 }
 
 fn cost_note(text: impl Into<SharedString>, cx: &App) -> Div {
