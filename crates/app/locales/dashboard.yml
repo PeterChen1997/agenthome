@@ -230,6 +230,12 @@ dashboard.cost_models_expand:
 dashboard.cost_models_collapse:
   en: "Show fewer models"
   zh-CN: "收起模型"
+dashboard.cost_model_io:
+  en: "Input %{input} · Output %{output}"
+  zh-CN: "输入 %{input} · 输出 %{output}"
+dashboard.cost_model_cache:
+  en: "Cache read %{read} · Cache write %{write}"
+  zh-CN: "缓存读 %{read} · 缓存写 %{write}"
 dashboard.cost_load_failed:
   en: "Could not load spending for this range"
   zh-CN: "无法加载所选范围的花费"

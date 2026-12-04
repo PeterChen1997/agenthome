@@ -81,6 +81,11 @@ pub struct ModelCost {
     pub vendor: Vendor,
     pub cost_usd: f64,
     pub tokens: u64,
+    /// 新鲜输入，不含缓存读写。
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
     pub unpriced_tokens: u64,
     pub sources: Vec<ProviderId>,
 }
@@ -132,6 +137,10 @@ impl CostSummary {
                         vendor,
                         cost_usd: 0.0,
                         tokens: 0,
+                        input_tokens: 0,
+                        output_tokens: 0,
+                        cache_read_tokens: 0,
+                        cache_write_tokens: 0,
                         unpriced_tokens: 0,
                         sources: Vec::new(),
                     });
@@ -140,6 +149,10 @@ impl CostSummary {
             };
             entry.cost_usd += row.cost_usd;
             entry.tokens += tokens;
+            entry.input_tokens += row.usage.input_tokens;
+            entry.output_tokens += row.usage.output_tokens;
+            entry.cache_read_tokens += row.usage.cache_read_tokens;
+            entry.cache_write_tokens += row.usage.cache_write_tokens;
             entry.unpriced_tokens += row.unpriced_tokens.min(tokens);
             if !entry.sources.contains(&row.provider) {
                 entry.sources.push(row.provider.clone());
