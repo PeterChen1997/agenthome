@@ -174,21 +174,25 @@ fn usage_failure_title(stage: &str, kind: &str) -> String {
 }
 
 /// 首页花费里出现了定价表没有的模型：每个模型名每次运行只报一次。
-/// 有意不计价的（没有公开 API 单价，见 `cost::has_no_public_price`）不报。模型名不含个人信息。
+/// 模型名缺失（空白或 `unknown`）及没有公开 API 单价的模型不参与缺价上报。
 pub fn report_unpriced_models(summary: &agenthome_core::cost::CostSummary) {
     static REPORTED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
     let Ok(mut reported) = REPORTED.lock() else {
         return;
     };
     for model in summary.unpriced_models() {
-        if agenthome_core::cost::has_no_public_price(&model.model)
-            || reported.contains(&model.model)
+        let name = &model.model;
+        let trimmed = name.trim();
+        if trimmed.is_empty()
+            || trimmed.eq_ignore_ascii_case("unknown")
+            || agenthome_core::cost::has_no_public_price(name)
+            || reported.contains(name)
         {
             continue;
         }
-        reported.push(model.model.clone());
+        reported.push(name.clone());
         sentry::with_scope(
-            |scope| scope.set_extra("model", Value::String(model.model.clone())),
+            |scope| scope.set_extra("model", Value::String(name.clone())),
             || sentry::capture_message("Model missing from pricing table", sentry::Level::Error),
         );
     }
@@ -703,6 +707,43 @@ mod tests {
                 "stderr": {"captured_bytes": 42, "first_line": "exporter_database_open_error"}
             })
         );
+    }
+
+    #[test]
+    fn pricing_alerts_skip_usage_without_a_model_name() {
+        use agenthome_core::cost::CostSummary;
+        use agenthome_core::model::{CostBreakdown, Usage};
+
+        let row = |model: &str| CostBreakdown {
+            key: model.into(),
+            provider: ProviderId::AntigravityCli,
+            usage: Usage {
+                input_tokens: 10,
+                ..Default::default()
+            },
+            cost_usd: 0.0,
+            unpriced_tokens: 10,
+        };
+        // 空模型名在正常汇总路径里会变成 `unknown`，且仍然计入未计价用量。
+        let summary =
+            CostSummary::from_breakdown(&[row(""), row("unknown"), row(" \t "), row(" UNKNOWN ")]);
+        assert_eq!(summary.unpriced_tokens, 40);
+        let missing_name_events =
+            sentry::test::with_captured_events(|| report_unpriced_models(&summary));
+        assert!(missing_name_events.is_empty());
+
+        let summary = CostSummary::from_breakdown(&[row("pricing-test-new-model")]);
+        let missing_price_events = sentry::test::with_captured_events(|| {
+            report_unpriced_models(&summary);
+            report_unpriced_models(&summary);
+        });
+        assert_eq!(missing_price_events.len(), 1);
+        let event = &missing_price_events[0];
+        assert_eq!(
+            event.message.as_deref(),
+            Some("Model missing from pricing table")
+        );
+        assert_eq!(event.extra["model"], json!("pricing-test-new-model"));
     }
 
     /// 测试运行（截图、演示数据、自检 panic）的上报不能混进 production 的崩溃率与报错列表。
