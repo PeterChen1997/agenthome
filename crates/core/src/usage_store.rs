@@ -29,6 +29,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
+pub(crate) const SOURCE_METADATA_STEP: &str = "collect.source_metadata";
 const SCHEMA_VERSION: i32 = 1;
 
 const SCHEMA: &str = r#"
@@ -505,7 +506,7 @@ pub fn collect_file(
 ) -> Result<FileOutcome> {
     let source = provider.id();
     let progress = SourceProgress::of(path)
-        .step("collect.source_metadata")
+        .step(SOURCE_METADATA_STEP)
         .context(FailureKind::Io)?;
     if store
         .progress(&source, path)

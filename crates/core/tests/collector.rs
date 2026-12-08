@@ -6,12 +6,14 @@
 //! - 一个活跃的大文件每轮都在变，不能让排在后面的文件永远轮不到；
 //! - 失败只按类别上报，日志和状态文件里不能出现路径。
 
-use agenthome_core::GeminiProvider;
 use agenthome_core::collector::{Collector, Limits};
-use agenthome_core::providers::SourceProvider;
+use agenthome_core::model::ProviderId;
+use agenthome_core::providers::{FileUsage, SourceProvider};
 use agenthome_core::usage_store::{FailureKind, UsageStore};
+use agenthome_core::{Discovery, GeminiProvider, Parsed};
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 fn line(v: Value) -> String {
@@ -84,12 +86,18 @@ impl Fixture {
     }
 
     fn open(&self, limits: Limits) -> anyhow::Result<Collector> {
-        let providers: Vec<Box<dyn SourceProvider + Send + Sync>> =
-            vec![Box::new(GeminiProvider::new(self.root.clone()))];
+        self.open_with_provider(limits, GeminiProvider::new(self.root.clone()))
+    }
+
+    fn open_with_provider(
+        &self,
+        limits: Limits,
+        provider: impl SourceProvider + Send + Sync + 'static,
+    ) -> anyhow::Result<Collector> {
         Collector::open(
             &self.data().join("device.json"),
             &self.state_dir().join("usage.db"),
-            providers,
+            vec![Box::new(provider)],
             limits,
         )
     }
@@ -242,6 +250,78 @@ fn budget_pause_keeps_progress_and_resumes_after_space_is_freed() {
         (false, 2, 0)
     );
     assert_eq!(totals(c.store()), (5, 500, 50), "2 + 追加 1 + 新文件 2");
+}
+
+struct RemoveAfterDiscovery {
+    provider: GeminiProvider,
+    files_to_remove: Arc<Mutex<Vec<PathBuf>>>,
+}
+
+impl SourceProvider for RemoveAfterDiscovery {
+    fn id(&self) -> ProviderId {
+        self.provider.id()
+    }
+
+    fn detect(&self) -> bool {
+        self.provider.detect()
+    }
+
+    fn root(&self) -> &Path {
+        self.provider.root()
+    }
+
+    fn discover(&self) -> Discovery {
+        let discovery = self.provider.discover();
+        for path in self.files_to_remove.lock().unwrap().drain(..) {
+            assert!(discovery.files.contains(&path));
+            std::fs::remove_file(path).unwrap();
+        }
+        discovery
+    }
+
+    fn parse_file(&self, path: &Path) -> anyhow::Result<Parsed> {
+        self.provider.parse_file(path)
+    }
+
+    fn usage_events(&self, path: &Path) -> anyhow::Result<Option<FileUsage>> {
+        self.provider.usage_events(path).map(Some)
+    }
+}
+
+#[test]
+fn files_vanished_after_discovery_are_retried_or_hidden() {
+    let fx = Fixture::new(2);
+    let files_to_remove = Arc::new(Mutex::new(Vec::new()));
+    let provider = RemoveAfterDiscovery {
+        provider: GeminiProvider::new(fx.root.clone()),
+        files_to_remove: files_to_remove.clone(),
+    };
+    let mut c = fx.open_with_provider(limits(u64::MAX), provider).unwrap();
+    assert_eq!(c.run_round().unwrap().read_files, 2);
+
+    *files_to_remove.lock().unwrap() = vec![fx.file(0), fx.file(1)];
+    fx.write(2, &session(2, 1));
+    let r = c.run_round().unwrap();
+    assert!(
+        r.failure_diagnostics.is_empty(),
+        "{:?}",
+        r.failure_diagnostics
+    );
+    assert_eq!((r.files, r.read_files, r.failed()), (3, 1, 0));
+    c.write_status(&r).unwrap();
+    let status = std::fs::read(fx.state_dir().join("collector-status.json")).unwrap();
+    let status: Value = serde_json::from_slice(&status).unwrap();
+    assert_eq!(status["vanished_files"], 2);
+    assert_eq!(totals(c.store()), (3, 300, 30));
+
+    // 有更新的文件重新出现，另一个保持缺失。
+    fx.write(0, &session(0, 2));
+    let r = c.run_round().unwrap();
+    assert_eq!((r.read_files, r.hidden, r.failed()), (1, 1, 0));
+    assert_eq!(r.vanished_files, 0);
+    assert_eq!(c.store().invisible_sources().unwrap(), 1);
+    assert_eq!(totals(c.store()), (4, 400, 40));
+    assert_eq!(c.store().high_water().unwrap(), 4, "重读不重复分配");
 }
 
 /// 失败只按类别计数；状态文件里不出现路径。

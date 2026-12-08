@@ -15,7 +15,9 @@ use crate::device::DeviceIdentity;
 use crate::diagnostics::{ErrorDiagnostic, ResultStep};
 use crate::model::ProviderId;
 use crate::providers::SourceProvider;
-use crate::usage_store::{CommitStats, FailureKind, SourceProgress, UsageStore, collect_file};
+use crate::usage_store::{
+    CommitStats, FailureKind, SOURCE_METADATA_STEP, SourceProgress, UsageStore, collect_file,
+};
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -90,6 +92,8 @@ pub struct RoundReport {
     pub elapsed_ms: u64,
     /// 发现的来源文件数。
     pub files: usize,
+    /// 发现后读取元数据时已消失的文件数，单独计数，不作为采集失败。
+    pub vanished_files: usize,
     /// 进度没变、没读的文件数。
     pub unchanged: usize,
     /// 本轮读了的文件数与字节数（按读前大小计）。
@@ -124,6 +128,12 @@ impl RoundReport {
 
     fn record_failure(&mut self, provider: &dyn SourceProvider, error: &anyhow::Error) {
         let kind = FailureKind::of(error);
+        if kind == FailureKind::Vanished
+            && ErrorDiagnostic::from_error(error).operation == SOURCE_METADATA_STEP
+        {
+            self.vanished_files += 1;
+            return;
+        }
         *self.failures.entry(kind).or_default() += 1;
         self.failure_diagnostics
             .entry(kind)
@@ -252,7 +262,7 @@ impl Collector {
         let mut checkpointed = false;
         for (i, path) in queue {
             let provider = &*self.providers[i];
-            let progress = match SourceProgress::of(&path).step("collect.source_metadata") {
+            let progress = match SourceProgress::of(&path).step(SOURCE_METADATA_STEP) {
                 Ok(p) => p,
                 Err(e) => {
                     report.record_failure(provider, &e);
