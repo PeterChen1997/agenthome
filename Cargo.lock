@@ -111,7 +111,7 @@ dependencies = [
 
 [[package]]
 name = "agenthome-app"
-version = "0.2.19"
+version = "0.2.20"
 dependencies = [
  "agenthome-core",
  "anyhow",
@@ -136,7 +136,7 @@ dependencies = [
 
 [[package]]
 name = "agenthome-cli"
-version = "0.2.19"
+version = "0.2.20"
 dependencies = [
  "agenthome-core",
  "anyhow",
@@ -150,7 +150,7 @@ dependencies = [
 
 [[package]]
 name = "agenthome-core"
-version = "0.2.19"
+version = "0.2.20"
 dependencies = [
  "anyhow",
  "chrono",
