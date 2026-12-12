@@ -97,6 +97,27 @@ fn 长上下文高价档按单次请求判断() {
     ));
 }
 
+/// GPT-6.3 Astra 的标准档按单次请求切换，长上下文输出价为 $60/百万 token。
+#[test]
+fn gpt_6_3_astra_按官方短长上下文档计价() {
+    let short = Usage {
+        input_tokens: 62_000,
+        output_tokens: 10_000,
+        cache_read_tokens: 200_000,
+        cache_write_tokens: 10_000,
+        ..Usage::default()
+    };
+    let long = Usage {
+        input_tokens: 62_001,
+        ..short
+    };
+    let model = "gpt-6.3-astra";
+    let short_usd = 0.062 * 8.0 + 0.01 * 40.0 + 0.2 * 0.40 + 0.01 * 10.0;
+    let long_usd = 0.062_001 * 16.0 + 0.01 * 60.0 + 0.2 * 0.80 + 0.01 * 20.0;
+    assert!(close(estimate_usd(model, &short).unwrap(), short_usd));
+    assert!(close(estimate_usd(model, &long).unwrap(), long_usd));
+}
+
 /// Anthropic 的 haiku-5-5 在 LiteLLM 里有 >100k 档，缓存读也一起涨价。
 #[test]
 fn claude_长上下文档同样覆盖缓存() {

@@ -201,6 +201,61 @@ mod tests {
     use rusqlite::{Connection, params};
 
     #[test]
+    fn gpt_6_3_astra_usage_does_not_report_missing_pricing() {
+        use agenthome_core::cost::CostSummary;
+        use agenthome_core::usage_store::SourceProgress;
+        use agenthome_core::usage_v1::{EventBasis, Op, UsageRecord, VERSION, event_key};
+
+        let data = tempfile::tempdir().unwrap();
+        let identity =
+            DeviceIdentity::load_or_create(&data.path().join("device.json"), "test").unwrap();
+        let provider = ProviderId::Codex;
+        let record = UsageRecord {
+            v: VERSION,
+            event_key: event_key(&identity, &provider, EventBasis::Request("astra-request")),
+            revision: 1,
+            op: Op::Upsert,
+            machine_id: identity.machine_id().to_owned(),
+            source: provider.as_str().to_owned(),
+            vendor: Some("openai".into()),
+            model: Some("gpt-6.3-astra".into()),
+            ts_ms: 1_763_500_000_000,
+            requests: 1,
+            input_tokens: 100_000,
+            output_tokens: 10_000,
+            cache_read_tokens: 0,
+            cache_write_5m_tokens: 0,
+            cache_write_1h_tokens: 0,
+            reasoning_tokens: 0,
+        };
+        let mut local = UsageStore::open(&data.path().join("usage/usage.db"), &identity).unwrap();
+        local
+            .commit_file(
+                &provider,
+                &data.path().join("codex.jsonl"),
+                SourceProgress {
+                    size: 1,
+                    mtime_ms: 1,
+                },
+                &[record],
+            )
+            .unwrap();
+
+        let mut source = SqliteDataSource::open(&data.path().join("index.db")).unwrap();
+        source.usage_data_dir = Some(data.path().to_owned());
+        let rows = source
+            .cost_by_model(Period::All, &MachineFilter::Local)
+            .unwrap();
+        let summary = CostSummary::from_breakdown(&rows);
+        let events = sentry::test::with_captured_events(|| {
+            crate::telemetry::report_unpriced_models(&summary);
+        });
+        assert!(events.is_empty(), "{events:?}");
+        assert_eq!(summary.unpriced_tokens, 0);
+        assert!((summary.total_usd - 1.20).abs() < 1e-9);
+    }
+
+    #[test]
     fn cost_dashboard_reads_usage_while_local_and_remote_writers_hold_the_wal_lock() {
         let data = tempfile::tempdir().unwrap();
         let identity =

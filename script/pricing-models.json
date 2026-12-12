@@ -122,6 +122,7 @@
   "gpt-6.1-terra": {},
   "gpt-6.2-astra": {},
   "gpt-6.2-sol": {},
+  "gpt-6.3-astra": {},
   "kimi-k3.1-pro": {
     "litellm": "moonshot/kimi-k3.1-pro",
     "models_dev": "moonshotai"

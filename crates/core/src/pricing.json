@@ -1,7 +1,7 @@
 {
  "_source": "LiteLLM model_prices_and_context_window.json (raw.githubusercontent.com/BerriAI/litellm/main; SHA-256 83d9e0a8887766256ead5a65761cc09974ec21aae87ea2b9ce649bc957b7faac); models.dev/api.json (SHA-256 92056f8058d04005d60c3c824d517819d0cf7a3ef25108a2bc9fef9c33d67005)",
  "_fetched": "2026-11-26",
- "_patched": "preserved earlier prices (AgentHome table SHA-256 a6749d305ce29154210c7982afeda0a2f1dd5ec81c20cafeef986d15eba6f320); deepseek-v4.1-flash = LiteLLM/opencode_go/deepseek-v4.1-flash; deepseek-v4.1-flash-free = models.dev/opencode/deepseek-v4.1-flash-free; free tier ($0); kimi-k3.1-pro = LiteLLM/moonshot/kimi-k3.1-pro; qwen4-max = LiteLLM/dashscope/qwen4-max",
+ "_patched": "preserved earlier prices (AgentHome table SHA-256 a6749d305ce29154210c7982afeda0a2f1dd5ec81c20cafeef986d15eba6f320); deepseek-v4.1-flash = LiteLLM/opencode_go/deepseek-v4.1-flash; deepseek-v4.1-flash-free = models.dev/opencode/deepseek-v4.1-flash-free; free tier ($0); kimi-k3.1-pro = LiteLLM/moonshot/kimi-k3.1-pro; qwen4-max = LiteLLM/dashscope/qwen4-max; gpt-6.3-astra = OpenAI https://developers.openai.com/api/docs/models/gpt-6.3-astra (verified 2026-12-12, default 30m cache writes use cache_write_5m)",
  "_unit": "USD per 1M tokens; cache_write_1h=0 means the provider has no 1h tier (OpenAI); cache_read falls back to input when no cached price is available",
  "_long_context": "long_context: when one request's prompt (input + cache_read + cache_write) exceeds above_tokens, every component of that request uses these rates (standard tier only)",
  "models": {
@@ -858,6 +858,21 @@
     "output": 15.0,
     "cache_read": 0.2,
     "cache_write_5m": 5.0,
+    "cache_write_1h": 0.0
+   }
+  },
+  "gpt-6.3-astra": {
+   "input": 8.0,
+   "output": 40.0,
+   "cache_read": 0.4,
+   "cache_write_5m": 10.0,
+   "cache_write_1h": 0.0,
+   "long_context": {
+    "above_tokens": 272000,
+    "input": 16.0,
+    "output": 60.0,
+    "cache_read": 0.8,
+    "cache_write_5m": 20.0,
     "cache_write_1h": 0.0
    }
   },
