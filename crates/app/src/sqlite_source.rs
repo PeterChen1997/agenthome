@@ -202,6 +202,34 @@ mod tests {
 
     #[test]
     fn gpt_6_3_astra_usage_does_not_report_missing_pricing() {
+        assert_priced_dashboard_usage(
+            ProviderId::Codex,
+            "openai",
+            "gpt-6.3-astra",
+            (0, 0, 0),
+            1.20,
+        );
+    }
+
+    #[test]
+    fn claude_opus_5_6_usage_does_not_report_missing_pricing() {
+        // 每类 token 都有用量，核对 Claude 的缓存读和两种缓存写价格。
+        assert_priced_dashboard_usage(
+            ProviderId::ClaudeCode,
+            "anthropic",
+            "claude-opus-5-6",
+            (200_000, 10_000, 30_000),
+            0.93,
+        );
+    }
+
+    fn assert_priced_dashboard_usage(
+        provider: ProviderId,
+        vendor: &str,
+        model: &str,
+        (cache_read_tokens, cache_write_5m_tokens, cache_write_1h_tokens): (u64, u64, u64),
+        expected_usd: f64,
+    ) {
         use agenthome_core::cost::CostSummary;
         use agenthome_core::usage_store::SourceProgress;
         use agenthome_core::usage_v1::{EventBasis, Op, UsageRecord, VERSION, event_key};
@@ -209,30 +237,29 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let identity =
             DeviceIdentity::load_or_create(&data.path().join("device.json"), "test").unwrap();
-        let provider = ProviderId::Codex;
         let record = UsageRecord {
             v: VERSION,
-            event_key: event_key(&identity, &provider, EventBasis::Request("astra-request")),
+            event_key: event_key(&identity, &provider, EventBasis::Request("test-request")),
             revision: 1,
             op: Op::Upsert,
             machine_id: identity.machine_id().to_owned(),
             source: provider.as_str().to_owned(),
-            vendor: Some("openai".into()),
-            model: Some("gpt-6.3-astra".into()),
+            vendor: Some(vendor.into()),
+            model: Some(model.into()),
             ts_ms: 1_763_500_000_000,
             requests: 1,
             input_tokens: 100_000,
             output_tokens: 10_000,
-            cache_read_tokens: 0,
-            cache_write_5m_tokens: 0,
-            cache_write_1h_tokens: 0,
+            cache_read_tokens,
+            cache_write_5m_tokens,
+            cache_write_1h_tokens,
             reasoning_tokens: 0,
         };
         let mut local = UsageStore::open(&data.path().join("usage/usage.db"), &identity).unwrap();
         local
             .commit_file(
                 &provider,
-                &data.path().join("codex.jsonl"),
+                &data.path().join("usage.jsonl"),
                 SourceProgress {
                     size: 1,
                     mtime_ms: 1,
@@ -252,7 +279,13 @@ mod tests {
         });
         assert!(events.is_empty(), "{events:?}");
         assert_eq!(summary.unpriced_tokens, 0);
-        assert!((summary.total_usd - 1.20).abs() < 1e-9);
+        let [row] = summary.models.as_slice() else {
+            panic!("expected one model row, got {:?}", summary.models);
+        };
+        assert_eq!(row.model, model);
+        assert!(!row.is_unpriced());
+        assert!((row.cost_usd - expected_usd).abs() < 1e-9);
+        assert!((summary.total_usd - expected_usd).abs() < 1e-9);
     }
 
     #[test]

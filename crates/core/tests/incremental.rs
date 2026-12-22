@@ -557,7 +557,7 @@ fn codex_unterminated_complete_line_keeps_line_numbers() {
 #[test]
 fn codex_zst_rename_round_trip() {
     let lines = codex_lines(true);
-    let (_dir, root, file) = codex_fixture(&lines[..20]);
+    let (dir, root, file) = codex_fixture(&lines[..20]);
     let provider = CodexProvider::new(root.clone());
     let mut store = Store::in_memory().unwrap();
     let mut cache = IngestCache::new();
@@ -576,7 +576,8 @@ fn codex_zst_rename_round_trip() {
     let zst = file.with_extension("jsonl.zst");
     let bytes = std::fs::read(&file).unwrap();
     std::fs::write(&zst, zstd::encode_all(&bytes[..], 3).unwrap()).unwrap();
-    std::fs::remove_file(&file).unwrap();
+    // 把旧文件移出扫描目录，防止文件系统立即把它的 inode 分给解压后的文件。
+    std::fs::rename(&file, dir.path().join("before-compression.jsonl")).unwrap();
     let r = ingest_paths(
         &mut store,
         &list,

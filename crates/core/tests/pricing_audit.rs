@@ -3,7 +3,7 @@
 //! 每条都对应一个「算错了会差多少」的事实，来源快照与历史对账见成本口径文档。
 
 use agenthome_core::model::Usage;
-use agenthome_core::pricing::{estimate_usd, lookup};
+use agenthome_core::pricing::{Price, estimate_usd, lookup, normalize_model};
 
 const M: u64 = 1_000_000;
 
@@ -95,6 +95,24 @@ fn 长上下文高价档按单次请求判断() {
         estimate_usd("claude-opus-5-5", &big).unwrap(),
         0.9 * 0.2
     ));
+}
+
+/// Anthropic 公布的 Opus 5.6 API ID 和费率（含输入价 5% 的缓存读）。
+#[test]
+fn claude_opus_5_6_按官方模型名和费率计价() {
+    let model = "claude-opus-5-6";
+    assert_eq!(normalize_model(model), model);
+    assert_eq!(
+        lookup(model),
+        Some(Price {
+            input: 4.0,
+            output: 20.0,
+            cache_read: 0.2,
+            cache_write_5m: 5.0,
+            cache_write_1h: 8.0,
+            long_context: None,
+        })
+    );
 }
 
 /// GPT-6.3 Astra 的标准档按单次请求切换，长上下文输出价为 $60/百万 token。
