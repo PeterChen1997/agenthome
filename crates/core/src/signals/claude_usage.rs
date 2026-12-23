@@ -224,10 +224,10 @@ pub fn capture_usage_screen(claude: &Path, cwd: &Path) -> Result<String> {
     );
     command.env("LANG", "en_US.UTF-8");
     command.env("TERM", "xterm-256color");
-    // 官方 CLI 的子会话标记：不把这次 /usage 存成会话记录，否则每次刷新都会在用户的
-    // Claude 历史（与 AgentHome 归档）里多一个空会话。未写入文档，失效时由
-    // `refresh_claude_usage` 的事后检查报出来。
-    command.env("CLAUDE_CODE_CHILD_SESSION", "1");
+    // 不把这次 /usage 存成会话记录，否则每次刷新都会在用户的 Claude 历史（Claude 桌面版侧栏、
+    // AgentHome 归档）里多一个空会话。官方文档变量；以前用的 `CLAUDE_CODE_CHILD_SESSION`
+    // 只是子进程标记，CLI 2.1.345 起已不能阻止保存。失效时由 `refresh_claude_usage` 的事后检查报出来。
+    command.env("CLAUDE_CODE_SKIP_PROMPT_HISTORY", "1");
 
     let mut child = pair
         .slave
@@ -616,5 +616,29 @@ mod tests {
         // API key 登录时只有会话花费，没有任何额度窗口：不能凭空造出 0%。
         let screen = " Session\n Total cost: $0.0000\n Usage: 0 input\n";
         assert!(parse_usage_screen(screen, at(2026, 11, 8, 12, 0)).is_empty());
+    }
+
+    /// 后台每 15 分钟跑一次 /usage：只要 CLI 保存会话，用户的 Claude 历史一天就多出近百个空会话。
+    /// 假 CLI 按官方规则行事：没有不保存标记就写会话文件。
+    #[cfg(unix)]
+    #[test]
+    fn usage_probe_asks_cli_not_to_save_a_session() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let claude = dir.path().join("claude");
+        std::fs::write(
+            &claude,
+            "#!/bin/sh\n\
+             [ \"$CLAUDE_CODE_SKIP_PROMPT_HISTORY\" = 1 ] || : > session.jsonl\n\
+             printf '❯ '\nread -r _\nprintf '18%% used\\n'\nsleep 10\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let screen = capture_usage_screen(&claude, dir.path()).unwrap();
+
+        assert!(screen.contains("18% used"));
+        assert!(!dir.path().join("session.jsonl").exists());
     }
 }

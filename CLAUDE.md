@@ -141,7 +141,7 @@ cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings
 - 批次 3：11.8 CLI `watch`、7.14–7.16 栖息地触发规则（数据已实时，working 待目视确认）、7.23–7.28 toast 走真实事件。
 - 批次 6：9.2 来源启停与 ToS 风险标签、9.3 改归档位置 / 重建索引、9.9 theme.json 热加载、7.19、6.10。
 - 「从 raw 层重建索引 / 导出 284 个重建副本」2026-11-08 用户判定**不做**（只为在 app 里继续浏览已被清理的会话，没有必要）；代价是升 `SCHEMA_VERSION` 或删库后这 284 个会话会从 app 里消失，升级前要提醒用户。优先做 10.47 附属文件、10.16 每会话「仅归档」状态。
-- Claude 额度：设置页「立即刷新」与仪表盘额度卡已截图核对（2026-11-08）；`/usage` 读屏依赖 CLI 2.1.x 的文字格式与未公开的 `CLAUDE_CODE_CHILD_SESSION` 标记，CLI 升级后先跑 `agenthome quota --refresh-claude` 验证。
+- Claude 额度：设置页「立即刷新」与仪表盘额度卡已截图核对（2026-11-08）；`/usage` 读屏依赖 CLI 2.1.x 的文字格式，不留会话记录靠官方变量 `CLAUDE_CODE_SKIP_PROMPT_HISTORY=1`，CLI 升级后先跑 `agenthome quota --refresh-claude` 验证。
 
 其余批次：
 4. 栖息地规则与视觉令牌（纯 app）：其中 2.5、7.29 两条要先请用户决定是否算有意偏离。
